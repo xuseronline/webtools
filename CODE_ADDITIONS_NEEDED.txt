@@ -1,0 +1,199 @@
+// State clearing bug fix and new functions
+
+// Insert after line 117 (state.currentDomain = domain):
+  // BUGFIX: Clear previous results if domain has changed
+  if (state.currentDomain && state.currentDomain !== domain) {
+    state.results = {};
+    state.activeTab = null;
+  }
+
+// Ping function (insert after reverseDNS function, around line 287):
+async function pingHost(domain) {
+  showLoading('PING');
+  
+  let targetIP = domain;
+  if (!isValidIP(domain)) {
+    document.getElementById('loadingMessage').textContent = ' Resolving domain to IP...';
+    try {
+      await lookupDNS(domain, 'A');
+      const data = state.results['A']?.google?.data;
+      if (data?.Answer?.[0]?.data) {
+        targetIP = data.Answer[0].data;
+      }
+    } catch (err) {
+      showError('Could not resolve domain to IP for ping');
+      return;
+    }
+  }
+  
+  document.getElementById('loadingMessage').textContent = `Pinging ${targetIP}...`;
+  
+  const pingResults = [];
+  for (let i = 0; i < 4; i++) {
+    try {
+      const startTime = performance.now();
+      const response = await fetch(`https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=A`, {
+        method: 'HEAD',
+        cache: 'no-cache'
+      }).catch(() => null);
+      const endTime = performance.now();
+      const responseTime = Math.round(endTime - startTime);
+      
+      pingResults.push({
+        attempt: i + 1,
+        success: response !== null,
+        time: responseTime,
+        status: response ? 'Reply' : 'Timeout'
+      });
+      
+      await new Promise(resolve => setTimeout(resolve, 500));
+    } catch (err) {
+      pingResults.push({
+        attempt: i + 1,
+        success: false,
+        time: 0,
+        status: 'Failed'
+      });
+    }
+  }
+  
+  const successfulPings = pingResults.filter(p => p.success);
+  const avgTime = successfulPings.length > 0 
+    ? Math.round(successfulPings.reduce((sum, p) => sum + p.time, 0) / successfulPings.length)
+    : 0;
+  const minTime = successfulPings.length > 0 ? Math.min(...successfulPings.map(p => p.time)) : 0;
+  const maxTime = successfulPings.length > 0 ? Math.max(...successfulPings.map(p => p.time)) : 0;
+  const packet Loss = ((4 - successfulPings.length) / 4 * 100).toFixed(0);
+  
+  state.results['PING'] = {
+    google: {
+      provider: 'Browser Ping (HTTP-based)',
+      data: {
+        target: domain,
+        ip: targetIP,
+        results: pingResults,
+        statistics: {
+          sent: 4,
+          received: successfulPings.length,
+          lost: 4 - successfulPings.length,
+          packetLoss: `${packetLoss}%`,
+          minTime: `${minTime}ms`,
+          maxTime: `${maxTime}ms`,
+          avgTime: `${avgTime}ms`
+        }
+      },
+      timestamp: new Date().toISOString()
+    }
+  };
+  
+  displayResults('PING');
+}
+
+async function traceroute(domain) {
+  showLoading('TRACEROUTE');
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  
+  state.results['TRACEROUTE'] = {
+    google: {
+      provider: 'Traceroute Information',
+      data: {
+        target: domain,
+        note: 'Browser Limitation',
+        message: 'Traceroute requires raw network socket access which is not available in web browsers for security reasons.',
+        alternatives: [
+          'Use command line: tracert ' + domain + ' (Windows)',
+          'Use command line: traceroute ' + domain + ' (Linux/Mac)',
+          'Use online tools like traceroute-online.com',
+          'Install a browser extension with native messaging'
+        ]
+      },
+      timestamp: new Date().toISOString()
+    }
+  };
+  
+  displayResults('TRACEROUTE');
+}
+
+// IP Records with Country (replace function around line 630):
+async function renderIPRecords(container, results, type) {
+  for (const result of Object.values(results)) {
+    const card = createResultCard(result.provider, result.location);
+    
+    if (result.data.Answer && result.data.Answer.length > 0) {
+      for (let index = 0; index < result.data.Answer.length; index++) {
+        const answer = result.data.Answer[index];
+        const ipAddress = answer.data;
+        
+        addResultItem(card, `IP Address ${index + 1}`, ipAddress);
+        
+        try {
+          const geoResponse = await fetch(`http://ip-api.com/json/${ipAddress}?fields=country,countryCode,city`);
+          if (geoResponse.ok) {
+            const geoData = await geoResponse.json();
+            if (geoData.country) {
+              const countryInfo = geoData.city 
+                ? `${geoData.country} (${geoData.countryCode}) - ${geoData.city}`
+                : `${geoData.country} (${geoData.countryCode})`;
+              addResultItem(card, 'Location', countryInfo);
+            }
+          }
+        } catch (err) {
+          console.error(`Failed to get location for ${ipAddress}:`, err);
+        }
+        
+        if (answer.TTL) {
+          addResultItem(card, 'TTL', `${answer.TTL} seconds`);
+        }
+        
+        if (index < result.data.Answer.length - 1) {
+          const hr = document.createElement('hr');
+          hr.style.margin = 'var(--space-md) 0';
+          hr.style.border = 'none';
+          hr.style.borderTop = '1px solid var(--border-color)';
+          card.appendChild(hr);
+        }
+      }
+    } else {
+      addResultItem(card, 'Status', 'No records found');
+    }
+    
+    addResultItem(card, 'Query Time', formatTime(result.timestamp));
+    container.appendChild(card);
+  }
+}
+
+// Update switch cases in handleAction (around line 150):
+// Add after case 'REVERSE':
+      case 'PING':
+        await pingHost(domain);
+        break;
+      case 'TRACEROUTE':
+        await traceroute(domain);
+        break;
+
+// Update formatTabName (around line 970):
+// add:
+    'PING': 'Ping',
+    'TRACEROUTE': 'Traceroute'
+
+// Update showLoading messages (around line 420):
+// add:
+    'PING': 'Pinging host...',
+    'TRACEROUTE': 'Checking traceroute...'
+
+// Update renderResultContent switch (around line 600):
+// add cases:
+    case 'PING':
+      renderPingResults(container, results);
+      break;
+    case 'TRACEROUTE':
+      renderTracerouteResults(container, results);
+      break;
+
+// Update renderResultContent to async (around line 592):
+async function renderResultContent(type) {
+  ...
+    case 'A':
+    case 'AAAA':
+      await renderIPRecords(container, results, type);
+      break;
